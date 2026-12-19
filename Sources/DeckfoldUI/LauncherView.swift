@@ -149,11 +149,13 @@ public final class LauncherView: NSView, NSTextFieldDelegate, NSDraggingSource {
         let w = bounds.width, h = bounds.height
         let n = folderGrid.pages.map(\.count).max() ?? 1
         let rows = max(1, (n + Layout.columns - 1) / Layout.columns)
-        let maxH = h - topInset - 220
+        let multi = folderGrid.pages.count > 1, top = topInset + 130
+        // 面板停在程序坞上方，留出余量：否则满文件夹压住程序坞，往下拖既出不了文件夹也进不了程序坞
+        let bottom = h - max(50, dockInsets.bottom + 24)
+        let maxH = min(h - topInset - 220, bottom - top - 40 - (multi ? 22 : 0))
         let rowH = min(h * 0.155, maxH / CGFloat(rows))
-        let multi = folderGrid.pages.count > 1
         let ph = rowH * CGFloat(rows) + 40 + (multi ? 22 : 0), pw = w * 0.84
-        folderPanel.frame = NSRect(x: (w - pw) / 2, y: max(topInset + 130, (h - ph) / 2), width: pw, height: ph).integral
+        folderPanel.frame = NSRect(x: (w - pw) / 2, y: min(max(top, (h - ph) / 2), bottom - ph), width: pw, height: ph).integral
         folderTitle.frame = NSRect(x: w / 2 - 250, y: folderPanel.frame.minY - 66, width: 500, height: 50)
         folderGrid.rowsInUse = rows
         folderGrid.contentInset = 16
@@ -180,7 +182,7 @@ public final class LauncherView: NSView, NSTextFieldDelegate, NSDraggingSource {
         refreshSearch(keepSelection: true)
     }
 
-    private func folderTiles(_ f: Folder) -> [[Tile]] { model.chunk(f.apps.compactMap(model.shown)) }
+    private func folderTiles(_ f: Folder) -> [[Tile]] { model.chunk(f.apps.compactMap(model.shown), by: Layout.folderCapacity) }
 
     private func refreshSearch(keepSelection: Bool) {
         if searching {
@@ -438,7 +440,9 @@ public final class LauncherView: NSView, NSTextFieldDelegate, NSDraggingSource {
         let p = convert(e.locationInWindow, from: nil)
         defer { lastPoint = p }
         if let d = drag {
-            let t = d.isFolder ? 0 : dockProgress(p)
+            // 文件夹开着时先离开文件夹，再管程序坞：往下拖进程序坞附近立即收起，其他方向照旧停一下再收
+            if d.folder != nil, dockProgress(p) > 0, !folderPanel.frame.insetBy(dx: -10, dy: -10).contains(p) { leaveFolder() }
+            let t = d.isFolder || d.folder != nil ? 0 : dockProgress(p)
             if t > 0 {
                 // 朝程序坞去：不再参与启动器里的排位，其他图标回原处，原位置空着
                 holdOriginal(d)
@@ -675,7 +679,7 @@ public final class LauncherView: NSView, NSTextFieldDelegate, NSDraggingSource {
         case .slot(let s):
             d.working = d.base
             if let fid = d.folder {
-                d.working.moveInFolder(fid, app: d.id, slot: s + folderGrid.page * Layout.capacity, present: model.present)
+                d.working.moveInFolder(fid, app: d.id, slot: s + folderGrid.page * Layout.folderCapacity, present: model.present)
                 if let f = d.working.folder(fid) { folderGrid.setPages(folderTiles(f), animated: true) }
             } else {
                 d.working.move(d.id, page: rawPage(grid.page, d), slot: s, present: model.present)
@@ -1019,6 +1023,8 @@ public final class LauncherView: NSView, NSTextFieldDelegate, NSDraggingSource {
     public var currentPage: Int { active.page }
     public var pageCount: Int { active.pages.count }
     public var isFolderOpen: Bool { openFolder != nil }
+    public var folderPanelFrame: NSRect { folderPanel.frame }
+    public var folderPageSizes: [Int] { folderGrid.pages.map(\.count) }
     public var hasPressedTile: Bool { [grid, results, folderGrid].contains { $0.views.values.contains(where: \.pressed) } }
     public var selectedTitle: String? { active.selectedTile?.title }
 }

@@ -337,6 +337,55 @@ func dispatchChecks() {
     check(v.isDragging, "靠近程序坞还在拖（没碰到不交给系统）")
     send(.leftMouseUp, near); spin(0.8)
     check(!v.isDragging && model.layout == before, "靠近程序坞松手：回到原位，不挪到最后一排")
+    // 从文件夹里直接往下拖到程序坞附近：文件夹照样收起
+    let fid2 = model.layout.pages[0].map(\.id).first { model.layout.folder($0) != nil }!
+    let c2 = v.center(of: fid2)!
+    send(.leftMouseDown, c2); send(.leftMouseUp, c2); spin(0.6)
+    let from2 = v.center(of: model.layout.folder(fid2)!.apps[0].id)!
+    send(.leftMouseDown, from2)
+    send(.leftMouseDragged, NSPoint(x: from2.x + 30, y: from2.y + 10)); spin(0.05)
+    send(.leftMouseDragged, near); spin(1.0)
+    check(!v.isFolderOpen && v.isDragging, "从文件夹直接拖到程序坞附近：文件夹收起")
+    send(.leftMouseUp, near); spin(0.8)
+    check(!v.isDragging, "从文件夹拖到程序坞附近后松手：拖拽结束")
+    // 先从文件夹右边出去（开始停顿计时），再往下进程序坞附近：立即收起
+    let c3 = v.center(of: fid2)!
+    send(.leftMouseDown, c3); send(.leftMouseUp, c3); spin(0.6)
+    let from3 = v.center(of: model.layout.folder(fid2)!.apps[0].id)!
+    send(.leftMouseDown, from3)
+    send(.leftMouseDragged, NSPoint(x: from3.x + 30, y: from3.y + 10)); spin(0.05)
+    send(.leftMouseDragged, NSPoint(x: 1490, y: 500)); spin(0.1)
+    check(v.isFolderOpen, "从文件夹旁边出去：先停一下，还没收起")
+    send(.leftMouseDragged, NSPoint(x: 1490, y: near.y)); spin(0.1)
+    check(!v.isFolderOpen && v.isDragging, "接着往下进程序坞附近：立即收起")
+    send(.leftMouseUp, NSPoint(x: 1490, y: near.y)); spin(0.8)
+    check(!v.isDragging, "从旁边出去再往下松手：拖拽结束")
+    // 30 个 App 的文件夹：每页 4 排，分两页，面板在程序坞上方
+    var big = model.layout
+    let loose = big.pages[0].filter { big.folder($0.id) == nil }.map(\.id)
+    let fid4 = big.merge(loose[1], onto: loose[0])!
+    for id in loose.dropFirst(2).prefix(28) { _ = big.merge(id, onto: fid4) }
+    model.commit(big); v.layoutSubtreeIfNeeded(); spin(0.3)
+    check(model.layout.folder(fid4)?.apps.count == 30, "满文件夹：30 个 App")
+    let c4 = v.center(of: fid4)!
+    send(.leftMouseDown, c4); send(.leftMouseUp, c4); spin(0.6)
+    check(v.isFolderOpen && v.folderPageSizes == [28, 2], "大文件夹：每页 4 排，分两页 \(v.folderPageSizes)")
+    check(v.folderPanelFrame.maxY + 10 < 982 - 80, "大文件夹：面板在程序坞上方 \(v.folderPanelFrame.maxY)")
+    v.dockInsets = NSEdgeInsets(top: 0, left: 0, bottom: 300, right: 0); v.layoutSubtreeIfNeeded()
+    check(v.folderPanelFrame.maxY + 10 < 982 - 300, "程序坞很大：面板照样让位 \(v.folderPanelFrame.maxY)")
+    v.dockInsets = NSEdgeInsets(top: 0, left: 0, bottom: 80, right: 0); v.layoutSubtreeIfNeeded()
+    // 在文件夹第二页里拖动：位置按每页 28 个算
+    _ = v.control(v.searchField, textView: NSTextView(), doCommandBy: #selector(NSResponder.moveToEndOfLine(_:))); spin(0.6)
+    check(v.currentPage == 1, "大文件夹翻到第二页")
+    let apps4 = model.layout.folder(fid4)!.apps.map(\.id)
+    let p28 = v.center(of: apps4[28])!, p29 = v.center(of: apps4[29])!
+    send(.leftMouseDown, p29)
+    send(.leftMouseDragged, NSPoint(x: p29.x - 20, y: p29.y + 10)); spin(0.05)
+    send(.leftMouseDragged, NSPoint(x: p28.x - 30, y: p28.y)); spin(0.5)
+    send(.leftMouseUp, NSPoint(x: p28.x - 30, y: p28.y)); spin(0.8)
+    let after4 = model.layout.folder(fid4)!.apps.map(\.id)
+    check(after4.count == 30 && after4[28] == apps4[29] && after4[29] == apps4[28] && Array(after4.prefix(28)) == Array(apps4.prefix(28)), "文件夹第二页里换位置")
+    v.prepareToShow(); spin(0.4)
     v.dockInsets = NSEdgeInsets(); v.layoutSubtreeIfNeeded()
     // 任何位置的鼠标事件都归主视图，只有两个输入框例外
     for p in [c, NSPoint(x: 760, y: 500), NSPoint(x: 5, y: 5)] { check(v.hitTest(v.convert(p, to: v.superview)) === v, "命中归主视图 \(p)") }

@@ -95,8 +95,8 @@ public final class AppModel {
     func tile(_ a: AppRef) -> Tile? {
         resolved[a.id].map { Tile(id: a.id, title: $0.name, paths: [$0.path], isFolder: false, stamps: [$0.stamp], isNew: a.isUnopened) }
     }
-    func chunk(_ t: [Tile]) -> [[Tile]] {
-        t.isEmpty ? [[]] : stride(from: 0, to: t.count, by: Layout.capacity).map { Array(t[$0..<min($0 + Layout.capacity, t.count)]) }
+    func chunk(_ t: [Tile], by n: Int = Layout.capacity) -> [[Tile]] {
+        t.isEmpty ? [[]] : stride(from: 0, to: t.count, by: n).map { Array(t[$0..<min($0 + n, t.count)]) }
     }
     func search(_ q: String) -> [Tile] {
         Search.run(q, in: layout.allRefs.compactMap { r in resolved[r.id].map { (r, $0) } }).compactMap(tile)

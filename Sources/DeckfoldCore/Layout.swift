@@ -58,6 +58,8 @@ public enum Item: Codable, Equatable {
 public struct Layout: Codable, Equatable {
     public static let columns = 7, rows = 5
     public static let capacity = columns * rows
+    /// 文件夹每页最多 4 排：5 排太靠近程序坞
+    public static let folderCapacity = columns * 4
     public static let currentVersion = 1
 
     public var version = Layout.currentVersion
