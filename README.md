@@ -2,6 +2,8 @@
 
 <p align="center"><b>简体中文</b> · <a href="README.en.md">English</a></p>
 
+<p align="center"><a href="docs/videos/deckfold.mp4?raw=true">观看 Deckfold 演示短片 · 48 秒 · 1080p</a></p>
+
 <p align="center">
   <a href="https://github.com/jockerxb/Deckfold-Launchpad/releases/latest/download/Deckfold.zip"><img src="design/banner/download.zh-CN.png" alt="下载 macOS 版" width="320"></a>
 </p>

@@ -2,6 +2,8 @@
 
 <p align="center"><a href="README.md">简体中文</a> · <b>English</b></p>
 
+<p align="center"><a href="docs/videos/deckfold.mp4?raw=true">Watch the Deckfold demo in Chinese · 48 seconds · 1080p</a></p>
+
 <p align="center">
   <a href="https://github.com/jockerxb/Deckfold-Launchpad/releases/latest/download/Deckfold.zip"><img src="design/banner/download.png" alt="Download for macOS" width="320"></a>
 </p>
