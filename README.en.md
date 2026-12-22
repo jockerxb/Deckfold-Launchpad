@@ -2,12 +2,9 @@
 
 <p align="center"><a href="README.md">简体中文</a> · <b>English</b></p>
 
-<p align="center">
-  <a href="docs/videos/deckfold.mp4?raw=true">
-    <img src="docs/videos/deckfold-preview.webp" alt="Deckfold launcher demo" width="100%"><br>
-    <sub>▶ Full film in Chinese · 0:48 · 1080p</sub>
-  </a>
-</p>
+https://github.com/user-attachments/assets/71705f73-f032-4389-9304-b062c5278b9d
+
+<p align="center"><a href="docs/videos/deckfold.mp4?raw=true">Download HD demo in Chinese (1080p · 48s)</a></p>
 
 <p align="center">
   <a href="https://github.com/jockerxb/Deckfold-Launchpad/releases/latest/download/Deckfold.zip"><img src="design/banner/download.png" alt="Download for macOS" width="320"></a>
