@@ -16,9 +16,21 @@ public enum Trash {
         return !p.hasPrefix("/System/") && app.bundleID != Bundle.main.bundleIdentifier && p != Bundle.main.bundlePath
     }
 
-    public static func isRunning(_ app: InstalledApp) -> Bool {
+    private static func instances(_ app: InstalledApp) -> [NSRunningApplication] {
         let p = URL(fileURLWithPath: app.path).resolvingSymlinksInPath().path
-        return NSWorkspace.shared.runningApplications.contains { $0.bundleURL?.resolvingSymlinksInPath().path == p }
+        return NSWorkspace.shared.runningApplications.filter { $0.bundleURL?.resolvingSymlinksInPath().path == p }
+    }
+    public static func isRunning(_ app: InstalledApp) -> Bool { !instances(app).isEmpty }
+
+    /// 正常退出（和 ⌘Q 一样，不强制：没保存的内容由它自己问）。等到真的退出才算成功，超时就放弃。
+    public static func quit(_ app: InstalledApp, timeout: TimeInterval = 10, done: @escaping (Bool) -> Void) {
+        instances(app).forEach { $0.terminate() }
+        let end = Date().addingTimeInterval(timeout)
+        func wait() {
+            if !isRunning(app) { done(true) } else if Date() > end { done(false) }
+            else { DispatchQueue.main.asyncAfter(deadline: .now() + 0.2, execute: wait) }
+        }
+        wait()
     }
 
     /// 先直接移，不需要任何授权；没权限（属于管理员的 App）再交给访达，由访达弹密码框，和在访达里删除一样，也能放回原处。

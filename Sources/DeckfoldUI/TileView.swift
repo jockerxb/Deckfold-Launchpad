@@ -116,7 +116,7 @@ final class TileView: NSView {
     /// 拿起：略微放大
     func lift() { Spring.scale(self, from: 1, to: 1.1, about: iconCenter) }
     func drop() { Spring.scale(self, from: 1.1, to: 1, about: iconCenter, opacity: (Float(alphaValue), 1)) }
-    func shrinkAway() { Spring.scale(self, from: 1.1, to: 0.25, about: iconCenter, opacity: (Float(alphaValue), 0)) }
+    func shrinkAway(from: CGFloat = 1.1) { Spring.scale(self, from: from, to: 0.25, about: iconCenter, opacity: (Float(alphaValue), 0)) }
     private var iconCenter: NSPoint { NSPoint(x: frame.midX, y: frame.minY + iconFrame.midY) }
 
     var selected = false { didSet { highlight.isHidden = !(selected || mergeTarget) } }

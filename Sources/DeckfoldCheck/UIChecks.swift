@@ -341,17 +341,20 @@ func dispatchChecks() {
     let fid2 = model.layout.pages[0].map(\.id).first { model.layout.folder($0) != nil }!
     let c2 = v.center(of: fid2)!
     send(.leftMouseDown, c2); send(.leftMouseUp, c2); spin(0.6)
-    let from2 = v.center(of: model.layout.folder(fid2)!.apps[0].id)!
+    let app2 = model.layout.folder(fid2)!.apps[0].id, before2 = model.layout
+    let from2 = v.center(of: app2)!
     send(.leftMouseDown, from2)
     send(.leftMouseDragged, NSPoint(x: from2.x + 30, y: from2.y + 10)); spin(0.05)
     send(.leftMouseDragged, near); spin(1.0)
     check(!v.isFolderOpen && v.isDragging, "从文件夹直接拖到程序坞附近：文件夹收起")
     send(.leftMouseUp, near); spin(0.8)
     check(!v.isDragging, "从文件夹拖到程序坞附近后松手：拖拽结束")
+    check(model.layout.folder(containing: app2)?.id == fid2 && model.layout == before2, "没碰到程序坞就松手：App 回到原来的文件夹，布局不变")
     // 先从文件夹右边出去（开始停顿计时），再往下进程序坞附近：立即收起
     let c3 = v.center(of: fid2)!
     send(.leftMouseDown, c3); send(.leftMouseUp, c3); spin(0.6)
-    let from3 = v.center(of: model.layout.folder(fid2)!.apps[0].id)!
+    let app3 = model.layout.folder(fid2)!.apps[0].id
+    let from3 = v.center(of: app3)!
     send(.leftMouseDown, from3)
     send(.leftMouseDragged, NSPoint(x: from3.x + 30, y: from3.y + 10)); spin(0.05)
     send(.leftMouseDragged, NSPoint(x: 1490, y: 500)); spin(0.1)
@@ -359,7 +362,7 @@ func dispatchChecks() {
     send(.leftMouseDragged, NSPoint(x: 1490, y: near.y)); spin(0.1)
     check(!v.isFolderOpen && v.isDragging, "接着往下进程序坞附近：立即收起")
     send(.leftMouseUp, NSPoint(x: 1490, y: near.y)); spin(0.8)
-    check(!v.isDragging, "从旁边出去再往下松手：拖拽结束")
+    check(!v.isDragging && model.layout.folder(containing: app3)?.id == fid2, "从旁边出去再往下松手：回到文件夹")
     // 30 个 App 的文件夹：每页 4 排，分两页，面板在程序坞上方
     var big = model.layout
     let loose = big.pages[0].filter { big.folder($0.id) == nil }.map(\.id)
@@ -386,6 +389,60 @@ func dispatchChecks() {
     let after4 = model.layout.folder(fid4)!.apps.map(\.id)
     check(after4.count == 30 && after4[28] == apps4[29] && after4[29] == apps4[28] && Array(after4.prefix(28)) == Array(apps4.prefix(28)), "文件夹第二页里换位置")
     v.prepareToShow(); spin(0.4)
+    // 拖着停在文件夹上：展开后光标在面板外也不会自己关上，松手放进文件夹
+    var plain = model.layout
+    for f in plain.pages[0].compactMap({ plain.folder($0.id) }) { for a in f.apps { plain.extract(a.id, from: f.id, page: 0, slot: 99, present: model.present) } }
+    model.commit(plain); spin(0.4)
+    while v.currentPage > 0 { _ = v.control(v.searchField, textView: NSTextView(), doCommandBy: #selector(NSResponder.moveToBeginningOfLine(_:))) }
+    spin(0.4)
+    func lift(_ id: UUID) { let q = v.center(of: id)!; send(.leftMouseDown, q); send(.leftMouseDragged, NSPoint(x: q.x + 8, y: q.y + 2)) }
+    func folderAt(_ slot: Int) -> UUID {
+        var l = model.layout
+        let id = l.merge(l.pages[0][slot + 1].id, onto: l.pages[0][slot].id)!
+        l.merge(l.pages[0][slot + 1].id, onto: id)
+        model.commit(l); spin(0.4)
+        return id
+    }
+    let corner = folderAt(0), cornerAt = v.center(of: corner)!, in1 = model.layout.pages[0][4].id
+    lift(in1); send(.leftMouseDragged, cornerAt); spin(1.6)
+    check(v.isFolderOpen && !NSPointInRect(cornerAt, v.folderPanelFrame), "停在角上的文件夹：展开后不自己关上")
+    send(.leftMouseUp, cornerAt); spin(0.6)
+    check(model.layout.folder(containing: in1)?.id == corner, "光标没进面板就松手：放进文件夹")
+    v.prepareToShow(); spin(0.4)
+    // 主屏幕的 App 经过展开的文件夹，再朝程序坞去、没碰到就松手：回原位
+    let passer = model.layout.pages[0][3].id, beforePass = model.layout
+    lift(passer); send(.leftMouseDragged, cornerAt); spin(1.0)
+    check(v.isFolderOpen, "经过文件夹时展开")
+    send(.leftMouseDragged, near); spin(0.3); send(.leftMouseDragged, near)
+    func ghost() -> CALayer? { v.subviews.last { String(describing: type(of: $0)) == "TileView" }?.layer }
+    check(!v.isFolderOpen && v.isDragging, "往程序坞去：文件夹收起")
+    send(.leftMouseUp, near); spin(0.8)
+    check(model.layout == beforePass, "经过文件夹再拖向程序坞、没放进去：回原位")
+    // 缩小过的图标飞回文件夹：从松手时的大小接着缩，不先变大
+    send(.leftMouseDown, cornerAt); send(.leftMouseUp, cornerAt); spin(0.6)
+    lift(model.layout.folder(corner)!.apps[0].id); send(.leftMouseDragged, near); spin(0.4); send(.leftMouseDragged, near)
+    let small = ghost()?.transform.m11 ?? 0
+    send(.leftMouseUp, near)
+    let start = ((ghost()?.animation(forKey: "scale") as? CABasicAnimation)?.fromValue as? NSValue)?.caTransform3DValue.m11 ?? 0
+    check(small < 0.9 && abs(small - start) < 0.02, "飞回文件夹从松手时的大小开始 \(small) → \(start)")
+    spin(0.6)
+    // 拖到屏幕边缘翻页后，不离开边缘直接松手：放在眼前这一页
+    let edger = model.layout.pages[0][2].id
+    func pageOf(_ id: UUID) -> Int? { model.layout.pages.firstIndex { $0.contains { $0.id == id } } }
+    lift(edger); send(.leftMouseDragged, NSPoint(x: 1500, y: 400)); spin(0.9)
+    send(.leftMouseUp, NSPoint(x: 1500, y: 400)); spin(0.8)
+    check(v.currentPage == 1 && pageOf(edger) == 1, "边缘翻页后直接松手：放在眼前这一页")
+    v.prepareToShow(); while v.currentPage > 0 { _ = v.control(v.searchField, textView: NSTextView(), doCommandBy: #selector(NSResponder.moveToBeginningOfLine(_:))) }
+    // 程序坞在右边：停在那一侧能翻页，没翻页就松手则回原位
+    v.dockInsets = NSEdgeInsets(top: 0, left: 0, bottom: 0, right: 80); v.layoutSubtreeIfNeeded(); spin(0.4)
+    let sider = model.layout.pages[0][2].id, beforeSide = model.layout, side = NSPoint(x: 1512 - 80 - 70, y: 400)
+    lift(sider); send(.leftMouseDragged, side); spin(0.3); send(.leftMouseUp, side); spin(0.8)
+    check(v.currentPage == 0 && model.layout == beforeSide, "程序坞在右边、没碰到就松手：回原位")
+    lift(sider); send(.leftMouseDragged, side); spin(0.9)
+    check(v.currentPage == 1 && v.isDragging, "程序坞在右边：停在那一侧能翻页")
+    send(.leftMouseUp, side); spin(0.8)
+    check(pageOf(sider) == 1, "程序坞在右边：翻页后松手放在眼前这一页")
+    v.prepareToShow(); spin(0.4)
     v.dockInsets = NSEdgeInsets(); v.layoutSubtreeIfNeeded()
     // 任何位置的鼠标事件都归主视图，只有两个输入框例外
     for p in [c, NSPoint(x: 760, y: 500), NSPoint(x: 5, y: 5)] { check(v.hitTest(v.convert(p, to: v.superview)) === v, "命中归主视图 \(p)") }
@@ -405,8 +462,8 @@ func guideChecks() {
         a.hotKey = { ("⌥Space", usable) }; a.changeHotKey = { changed += 1 }
         a.startup.openTrackpadSettings = { opened += 1 }; a.startup.pinch = { pinch }; a.startup.setPinch = { pinch = $0 }
         a.startup.loginItem = { login }; a.startup.setLoginItem = { login = $0 }
-        a.done = { done += 1; v.endOnboarding() }
-        v.startOnboarding(OnboardingView(a))
+        a.done = { done += 1; v.endOverlay() }
+        v.startOverlay(OnboardingView(a))
         v.layoutSubtreeIfNeeded()
     }
     func controls(_ n: NSView) -> [NSControl] { n.subviews.flatMap { (($0 as? NSButton ?? $0 as? NSSwitch).map { [$0] } ?? []) + controls($0) } }

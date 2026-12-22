@@ -39,12 +39,12 @@ public final class AppController: NSObject, NSApplicationDelegate, NSWindowDeleg
         panel.delegate = self
         hotKey = HotKey(HotKeyConfig.load(from: store.dir)) { [weak self] in self?.toggle() }
         NSWorkspace.shared.notificationCenter.addObserver(
-            self, selector: #selector(hide), name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
+            self, selector: #selector(dismiss), name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
         // 从程序坞、Spotlight 等别处打开新装的 App，也去掉小蓝点
         NSWorkspace.shared.notificationCenter.addObserver(
             self, selector: #selector(appLaunched(_:)), name: NSWorkspace.didLaunchApplicationNotification, object: nil)
         NotificationCenter.default.addObserver(
-            self, selector: #selector(hide), name: NSApplication.didChangeScreenParametersNotification, object: nil)
+            self, selector: #selector(dismiss), name: NSApplication.didChangeScreenParametersNotification, object: nil)
         NotificationCenter.default.addObserver(
             self, selector: #selector(refreshWallpaper), name: NSApplication.didChangeScreenParametersNotification, object: nil)
         wallpaper.onUpdate = { [weak self] in self?.applyWallpaper() }
@@ -107,20 +107,21 @@ public final class AppController: NSObject, NSApplicationDelegate, NSWindowDeleg
     /// 点程序坞里的 Deckfold：和旧启动台一样开 / 关切换。
     /// 点程序坞可能先让面板失去焦点而关掉，紧接着才收到 reopen，这种情况不要再打开
     public func applicationShouldHandleReopen(_ a: NSApplication, hasVisibleWindows: Bool) -> Bool {
-        if shown { hide() } else if Date().timeIntervalSince(lastHide) > 0.5 { show() }
+        if shown { dismiss() } else if Date().timeIntervalSince(lastHide) > 0.5 { show() }
         return false
     }
     private var lastHide = Date.distantPast
 
     // MARK: 显示 / 隐藏
 
-    private func toggle() { shown ? hide() : show() }
+    private func toggle() { shown ? dismiss() : show() }
 
     @objc private func show() {
         guard !shown, NSApp.modalWindow == nil else { return } // 提示框弹着时不盖上去，否则点不动
         let mouse = NSEvent.mouseLocation
         guard let screen = NSScreen.screens.first(where: { NSMouseInRect(mouse, $0.frame, false) }) ?? NSScreen.main else { return }
         shown = true
+        closeSettings = false
         panel.setFrame(screen.frame, display: false)
         cover.place(on: screen)
         cover.setDimmed(view.overlay != nil)
@@ -152,7 +153,16 @@ public final class AppController: NSObject, NSApplicationDelegate, NSWindowDeleg
         rescan()
     }
 
-    @objc private func hide() {
+    /// 用户关掉启动器：开着的设置也一起关，下次打开直接是图标。
+    /// 从设置里去改快捷键、跳到系统设置等走 hide()，回来时设置还在。
+    @objc private func dismiss() {
+        guard shown else { return }
+        closeSettings = view.settings != nil
+        hide()
+    }
+    private var closeSettings = false
+
+    private func hide() {
         guard shown else { return }
         shown = false
         lastHide = Date()
@@ -160,6 +170,7 @@ public final class AppController: NSObject, NSApplicationDelegate, NSWindowDeleg
         fadeCover(showing: false)
         view.animate(showing: false) { [weak self] in
             guard let self, !shown else { return } // 淡出途中又被呼出
+            if closeSettings { closeSettings = false; view.endOverlay() }
             view.prepareToShow()
             panel.orderOut(nil)
             cover.orderOut(nil)
@@ -168,7 +179,7 @@ public final class AppController: NSObject, NSApplicationDelegate, NSWindowDeleg
         }
     }
 
-    public func windowDidResignKey(_ n: Notification) { hide() }
+    public func windowDidResignKey(_ n: Notification) { dismiss() }
 
     /// 菜单栏那一条跟着启动器一起淡入淡出，时长和 LauncherView.animate 一致
     private func fadeCover(showing: Bool) {
@@ -267,27 +278,35 @@ public final class AppController: NSObject, NSApplicationDelegate, NSWindowDeleg
 
     private func trash(_ app: InstalledApp) {
         guard NSApp.modalWindow == nil else { return }
-        if Trash.isRunning(app) {
-            alert(L("“%@”正在运行", app.name), L("请先退出它，再移到废纸篓。"))
-            return
-        }
+        let running = Trash.isRunning(app)
         var text = L("它会留在废纸篓里，清空废纸篓前都可以放回原处。放回后会回到原来的位置。")
         if !BackgroundServices.find(appPath: app.path, bundleID: app.bundleID).isEmpty {
             text += "\n\n" + L("这个 App 装有后台服务，移到废纸篓不会移除它们。建议用它自带的卸载程序。")
         }
-        let go = alert(L("将“%@”移到废纸篓？", app.name), text, buttons: [L("取消"), L("移到废纸篓")], destructive: 1)
-        guard go == 1 else { return }
+        let go = alert(running ? L("“%@”正在运行", app.name) : L("将“%@”移到废纸篓？", app.name), text,
+                       buttons: [L("取消"), running ? L("退出并移到废纸篓") : L("移到废纸篓")], destructive: 1, stay: true)
+        guard go == 1 else { show(); return }
+        // 移完再回启动器：可能要弹保存提示、授权框或密码框，启动器会把它们挡在后面
+        guard running else { moveToTrash(app); return }
+        Trash.quit(app) { [weak self] ok in
+            if ok { self?.moveToTrash(app) } else {
+                self?.alert(L("“%@”还没有退出", app.name), L("它可能在等你保存内容。这次没有移到废纸篓。"))
+            }
+        }
+    }
+
+    private func moveToTrash(_ app: InstalledApp) {
         Trash.move(app) { [weak self] r in
             guard let self else { return }
             switch r {
-            case .moved: rescan() // 文件监听也会触发，这里让图标立刻消失
-            case .cancelled: break
+            case .moved: shown ? rescan() : show() // show 也会重新扫描，图标立刻消失
+            case .cancelled: show()
             case .notAllowed:
                 let open = alert(L("需要你手动移到废纸篓"),
                                  L("“%@”属于管理员，Deckfold 需要通过访达来移动它，但没有获得控制访达的许可。可以在访达里把它拖到废纸篓；也可以到“系统设置 → 隐私与安全性 → 自动化”里允许 Deckfold 控制访达。", app.name),
                                  buttons: [L("在访达中显示"), L("取消")])
                 if open == 0 { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: app.path)]) }
-            case .failed(let why): alert(L("没能移到废纸篓"), why)
+            case .failed(let why): alert(L("没能移到废纸篓"), why, backToLauncher: true)
             }
         }
     }
@@ -318,9 +337,9 @@ public final class AppController: NSObject, NSApplicationDelegate, NSWindowDeleg
         a.startup = startupActions()
         a.done = { [weak self] in
             UserDefaults.standard.set(true, forKey: Self.guideKey)
-            self?.view.endOnboarding()
+            self?.view.endOverlay()
         }
-        view.startOnboarding(OnboardingView(a))
+        view.startOverlay(OnboardingView(a))
     }
 
     /// 欢迎页、设置共用的开关
@@ -329,9 +348,9 @@ public final class AppController: NSObject, NSApplicationDelegate, NSWindowDeleg
         a.loginItem = { LoginItem.isOn }
         a.setLoginItem = { [weak self] on in DispatchQueue.main.async { self?.setLoginItem(on); self?.view.overlay?.refresh() } }
         a.pinch = { [weak self] in Trackpad.shared.isAvailable ? self?.pinchOn : nil }
-        a.setPinch = { [weak self] on in
-            UserDefaults.standard.set(true, forKey: Self.pinchHintKey) // 那一行的说明里已经讲了要关系统手势，不再弹提示
-            if self?.pinchOn != on { self?.togglePinch() }
+        a.setPinch = { on in
+            UserDefaults.standard.set(on, forKey: Self.pinchKey)
+            Trackpad.shared.setEnabled(on)
         }
         a.openTrackpadSettings = { [weak self] in
             self?.hide()
@@ -356,28 +375,15 @@ public final class AppController: NSObject, NSApplicationDelegate, NSWindowDeleg
         NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.Trackpad-Settings.extension")!)
     }
 
-    private static let pinchKey = "pinchToOpen", pinchHintKey = "pinchHintShown" // 默认 false
+    private static let pinchKey = "pinchToOpen" // 默认 false
     private var pinchOn: Bool { UserDefaults.standard.bool(forKey: Self.pinchKey) }
-
-    private func togglePinch() {
-        UserDefaults.standard.set(!pinchOn, forKey: Self.pinchKey)
-        Trackpad.shared.setEnabled(pinchOn)
-        guard pinchOn, !UserDefaults.standard.bool(forKey: Self.pinchHintKey) else { return }
-        UserDefaults.standard.set(true, forKey: Self.pinchHintKey)
-        // 等菜单收起再弹
-        DispatchQueue.main.async {
-            let go = self.alert(L("四指捏合已打开"), L("请在“系统设置 → 触控板 → 更多手势”里关掉“App”，否则系统的也会同时弹出。已经关掉就不用管。"),
-                                buttons: [L("好"), L("打开触控板设置")])
-            if go == 1 { self.openTrackpadSettings() }
-        }
-    }
 
     /// 捏合打开，张开关闭。
     private func handle(_ g: PinchRecognizer.Gesture) {
         guard NSApp.modalWindow == nil, !view.isDragging else { return }
         switch g {
         case .pinch: show()
-        case .spread: hide()
+        case .spread: dismiss()
         }
     }
 
@@ -408,8 +414,8 @@ public final class AppController: NSObject, NSApplicationDelegate, NSWindowDeleg
     }
 
     @discardableResult
-    /// destructive：那个按钮标红；第一个按钮是默认（回车）。backToLauncher：关掉弹窗后回到启动器。
-    private func alert(_ title: String, _ text: String, buttons: [String] = [], destructive: Int? = nil, backToLauncher: Bool = false) -> Int {
+    /// destructive：那个按钮标红；第一个按钮是默认（回车）。backToLauncher：关掉弹窗后回到启动器。stay：两样都不做，由调用方接着处理。
+    private func alert(_ title: String, _ text: String, buttons: [String] = [], destructive: Int? = nil, backToLauncher: Bool = false, stay: Bool = false) -> Int {
         hide()
         NSApp.activate(ignoringOtherApps: true)
         let a = NSAlert()
@@ -417,7 +423,7 @@ public final class AppController: NSObject, NSApplicationDelegate, NSWindowDeleg
         for b in buttons { a.addButton(withTitle: b) }
         if let d = destructive, a.buttons.indices.contains(d) { a.buttons[d].hasDestructiveAction = true }
         let r = a.runModal()
-        if backToLauncher { show() } else { NSApp.hide(nil) } // hide 是异步的，不能和 show 连用
+        if backToLauncher { show() } else if !stay { NSApp.hide(nil) } // hide 是异步的，不能和 show 连用
         return r.rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
     }
 

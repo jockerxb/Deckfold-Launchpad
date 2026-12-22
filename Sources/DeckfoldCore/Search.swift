@@ -17,7 +17,7 @@ public struct SearchKeys: Equatable {
         names = n
         let words = Self.words(name)
         pinyin = words.joined()
-        initials = [Self.words(name)].map { $0.compactMap { $0.first.map(String.init) }.joined() }
+        initials = [words.compactMap { $0.first.map(String.init) }.joined()]
         // 混合名称：西文整段保留，汉字取首字母（QQ音乐 → qqyy）
         let mixed = Self.words(name, abbreviateHan: true).joined()
         if !initials.contains(mixed) { initials.append(mixed) }

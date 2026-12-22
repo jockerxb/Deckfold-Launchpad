@@ -340,8 +340,6 @@ public final class LauncherView: NSView, NSTextFieldDelegate, NSDraggingSource {
         guard overlay == nil, drag == nil else { return }
         if openFolder != nil { closeFolder(animated: true) } else { onClose?() }
     }
-    public func startOnboarding(_ o: OnboardingView) { startOverlay(o) }
-    public func endOnboarding() { endOverlay() }
     /// 卡片打开期间焦点在本视图：回车、Esc 都关掉卡片，其他键忽略。
     public override func keyDown(with e: NSEvent) {
         guard let o = overlay else { super.keyDown(with: e); return }
@@ -441,18 +439,9 @@ public final class LauncherView: NSView, NSTextFieldDelegate, NSDraggingSource {
         defer { lastPoint = p }
         if let d = drag {
             // 文件夹开着时先离开文件夹，再管程序坞：往下拖进程序坞附近立即收起，其他方向照旧停一下再收
-            if d.folder != nil, dockProgress(p) > 0, !folderPanel.frame.insetBy(dx: -10, dy: -10).contains(p) { leaveFolder() }
-            let t = d.isFolder || d.folder != nil ? 0 : dockProgress(p)
-            if t > 0 {
-                // 朝程序坞去：不再参与启动器里的排位，其他图标回原处，原位置空着
-                holdOriginal(d)
-                d.ghost.setFrameOrigin(NSPoint(x: p.x - d.grab.x, y: p.y - d.grab.y))
-            } else {
-                releaseOriginal(d)
-            }
-            if t == 0 { updateDrag(p) }
-            scaleGhost(d, p, t)
-            if t > 0, inDock(iconRect(d)) { handToDock(d, e) }
+            if d.folder != nil, dockProgress(p) > 0, panelDistance(p) > 0 { leaveFolder() }
+            updateDrag(p)
+            if !d.isFolder, d.folder == nil, dockProgress(p) > 0, inDock(iconRect(d)) { handToDock(d, e) }
             return
         }
         if let g = swipeGrid { lastDX = p.x - lastPoint.x; g.swipe(by: lastDX); return }
@@ -475,8 +464,7 @@ public final class LauncherView: NSView, NSTextFieldDelegate, NSDraggingSource {
         let p = convert(e.locationInWindow, from: nil)
         let was = press
         press = nil
-        // 朝程序坞去时（held）不再算落点：底下的空白会被算成最后一排，App 会被挪走。直接飞回原位
-        if let d = drag { if !d.held { updateDrag(p) }; endDrag(); return }
+        if drag != nil { updateDrag(p, dropping: true); endDrag(); return }
         if let g = swipeGrid { swipeGrid = nil; g.endSwipe(velocity: lastDX); return }
         switch was {
         case .tile(let t, let g):
@@ -586,11 +574,15 @@ public final class LauncherView: NSView, NSTextFieldDelegate, NSDraggingSource {
         var custom = false          // transform 由 scaleGhost 接管（不再是 lift 的动画）
         var pivot = NSPoint.zero    // 缩放中心：光标
         var held = false            // 朝程序坞去：不参与排位，其他图标回原处，原位置空着
+        var startPage = 0
+        var approach: CGFloat?      // 停在文件夹上展开时光标离面板多远；进过面板后为 nil
         init(id: UUID, isFolder: Bool, ghost: TileView, grab: NSPoint, layout: Layout, folder: UUID?) {
             self.id = id; self.isFolder = isFolder; self.ghost = ghost; self.grab = grab
             base = layout; working = layout; self.folder = folder
         }
         func stop() { dwell?.invalidate(); edge?.invalidate(); leave?.invalidate(); spring?.invalidate() }
+        /// 换了场景（进出文件夹、朝程序坞去）：计时和落点都重新来
+        func reset() { stop(); edge = nil; edgeDir = 0; leave = nil; pending = nil; target = nil }
     }
     private var drag: Drag? { didSet { updateMore() } }
     public var isDragging: Bool { drag != nil }
@@ -612,6 +604,7 @@ public final class LauncherView: NSView, NSTextFieldDelegate, NSDraggingSource {
                      grab: NSPoint(x: pressPoint.x - f.minX, y: pressPoint.y - f.minY),
                      layout: model.layout, folder: g === folderGrid ? openFolder : nil)
         d.baseIcon = t.iconSize
+        d.startPage = grid.page
         drag = d
         g.selectedID = nil
         g.hiddenID = d.id
@@ -627,22 +620,38 @@ public final class LauncherView: NSView, NSTextFieldDelegate, NSDraggingSource {
         grid.setPages(model.tiles(d.working), animated: false)
     }
 
-    private func updateDrag(_ p: NSPoint) {
+    /// 光标在文件夹面板外多远，在里面为 0
+    private func panelDistance(_ p: NSPoint) -> CGFloat {
+        let f = folderPanel.frame.insetBy(dx: -10, dy: -10)
+        return hypot(max(f.minX - p.x, 0, p.x - f.maxX), max(f.minY - p.y, 0, p.y - f.maxY))
+    }
+
+    /// dropping：松手时的最后一次，停在屏幕边缘也要算出落点。
+    private func updateDrag(_ p: NSPoint, dropping: Bool = false) {
         guard let d = drag else { return }
         d.ghost.setFrameOrigin(NSPoint(x: p.x - d.grab.x, y: p.y - d.grab.y))
-        if d.custom { scaleGhost(d, p, 0) } // 移动会重置 transform；这里只会在离程序坞远时走到，k = 1
+        let t = d.isFolder || d.folder != nil ? 0 : dockProgress(p)
+        scaleGhost(d, p, t)
+        // 程序坞在侧边时，往那边拖也可能是要翻页：翻过页就按正常拖拽算落点
+        let sideDock = dockInsets.bottom == 0
+        hold(d, t > 0 && !(sideDock && grid.page != d.startPage))
         if d.folder != nil {
-            if !folderPanel.frame.insetBy(dx: -10, dy: -10).contains(p) {
+            let far = panelDistance(p)
+            if far > 0 {
                 setPending(d, nil)
-                if d.leave == nil { d.leave = timer(0.35) { [weak self] in self?.leaveFolder() } }
+                // 停在文件夹上展开的，光标本来就可能在面板外：没有明显走远就不收起，这时松手放进文件夹
+                if let a = d.approach, far <= a + 40 { d.leave?.invalidate(); d.leave = nil }
+                else if d.leave == nil { d.leave = timer(0.35) { [weak self] in self?.leaveFolder() } }
                 return
             }
+            d.approach = nil
             d.leave?.invalidate(); d.leave = nil
         }
         let g = d.folder == nil ? grid : folderGrid
-        // 停在屏幕（或文件夹）边缘翻页
+        // 停在屏幕（或文件夹）边缘翻页。有程序坞的那一侧放宽到整条留白，否则图标先碰到程序坞，翻不了页
         let f = g.convert(g.bounds, to: self)
-        let dir = p.x < f.minX + 36 ? -1 : p.x > f.maxX - 36 ? 1 : 0
+        let left = g === grid && dockInsets.left > 0 ? g.contentInset : 36, right = g === grid && dockInsets.right > 0 ? g.contentInset : 36
+        let dir = d.held && !sideDock ? 0 : p.x < f.minX + left ? -1 : p.x > f.maxX - right ? 1 : 0
         if dir != d.edgeDir {
             d.edgeDir = dir
             d.edge?.invalidate(); d.edge = nil
@@ -652,7 +661,8 @@ public final class LauncherView: NSView, NSTextFieldDelegate, NSDraggingSource {
                 g.go(to: g.page + dir, animated: true)
             } }
         }
-        if dir != 0 { setPending(d, nil); return }
+        if d.held { return } // 朝程序坞去时不算落点：底下的空白会被算成最后一排，App 会被挪走
+        if dir != 0, !dropping { setPending(d, nil); return }
         let local = g.convert(NSPoint(x: d.ghost.frame.midX, y: d.ghost.frame.minY + d.ghost.iconFrame.midY), from: self)
         setPending(d, g.drop(at: local, dragged: d.id, canMerge: !d.isFolder && d.folder == nil))
     }
@@ -696,8 +706,7 @@ public final class LauncherView: NSView, NSTextFieldDelegate, NSDraggingSource {
     /// 拖着 App 停在文件夹上：展开，接着在里面挑位置。
     private func enterFolder(_ fid: UUID, _ d: Drag) {
         guard drag === d, d.folder == nil, d.target == .onto(fid) else { return }
-        d.stop()
-        d.edge = nil; d.edgeDir = 0; d.leave = nil; d.pending = nil; d.target = nil
+        d.reset()
         highlightMerge(nil)
         d.base.merge(d.id, onto: fid)
         d.working = d.base
@@ -705,14 +714,14 @@ public final class LauncherView: NSView, NSTextFieldDelegate, NSDraggingSource {
         grid.setPages(model.tiles(d.working), animated: true)
         open(folder: fid, in: d.working)
         folderGrid.hiddenID = d.id
+        d.approach = panelDistance(lastPoint)
         updateDrag(lastPoint)
     }
 
     /// 拖出文件夹：关闭文件夹，App 落到主网格当前页继续拖。
     private func leaveFolder() {
         guard let d = drag, let fid = d.folder else { return }
-        d.stop()
-        d.edge = nil; d.edgeDir = 0; d.leave = nil; d.pending = nil; d.target = nil
+        d.reset()
         d.folder = nil
         closeFolder(animated: true)
         var b = d.base
@@ -726,18 +735,20 @@ public final class LauncherView: NSView, NSTextFieldDelegate, NSDraggingSource {
 
     private func endDrag() {
         guard let d = drag else { return }
+        // 朝程序坞拖、没碰到就松手：和碰到程序坞没放进去一样，回到原处（可能是文件夹里），布局不变
+        if d.held { cancelDrag(); return }
         d.dwell?.fire() // 松手时还没到让位时间，也按最后的落点算
         d.stop()
         var result = d.working
-        var created = false, merged: UUID?
+        var created = false, merged: UUID?, into: NSRect?
         if case .onto(let t)? = d.target, d.folder == nil {
             result = d.base
+            into = base.frameOfTile(t, in: self)
             created = result.folder(t) == nil
             merged = result.merge(d.id, onto: t, newName: model.folderName(target: t, dragged: d.id))
         }
         // 原来所在的文件夹只剩一个 App 时解散。松手才解散，途中反悔拖回去还是原来的文件夹
         if let source = model.layout.folder(containing: d.id) { result.dissolveIfSingle(source.id, present: model.present) }
-        let into = merged.flatMap { base.frameOfTile($0, in: self) ?? (created ? base.frameOfTile(mergeTargetID(d), in: self) : nil) }
         drag = nil
         press = nil
         highlightMerge(nil)
@@ -756,7 +767,13 @@ public final class LauncherView: NSView, NSTextFieldDelegate, NSDraggingSource {
         press = nil
         highlightMerge(nil)
         reload(animated: true)
-        settle(d, into: nil)
+        // 文件夹已经收起：飞回文件夹图标
+        settle(d, into: openFolder == nil ? homeFolderFrame(d.id) : nil)
+    }
+
+    /// App 所在文件夹在主网格上的位置；不在文件夹里时为 nil
+    private func homeFolderFrame(_ id: UUID) -> NSRect? {
+        model.layout.folder(containing: id).flatMap { grid.frameOfTile($0.id, in: self) }
     }
 
     // MARK: 拖到程序坞
@@ -792,11 +809,14 @@ public final class LauncherView: NSView, NSTextFieldDelegate, NSDraggingSource {
         }.max() ?? 0
     }
 
+    /// 靠近程序坞时的缩小比例：远时 1，贴上时正好是程序坞图标的大小
+    private func dockScale(_ icon: CGFloat, _ t: CGFloat) -> CGFloat { 1 + (min(1, dockTileSize / (1.1 * icon)) - 1) * t }
+
     /// 拿起时放大 1.1（TileView.lift，以图标中心为准）；靠近程序坞再按 k 缩小（以光标为准，图标始终在光标下）。
     /// 只改 layer 的 transform，不重新排版。AppKit 移动视图时会把 transform 重置，所以每次移动后都要重新设。
     private func scaleGhost(_ d: Drag, _ p: NSPoint, _ t: CGFloat) {
         guard d.baseIcon > 0, let l = d.ghost.layer else { return }
-        let k = 1 + (min(1, dockTileSize / (1.1 * d.baseIcon)) - 1) * t
+        let k = dockScale(d.baseIcon, t)
         guard d.custom || k != 1 else { return } // 还没靠近过程序坞：保留 lift 的动画
         d.scale = k; d.pivot = p
         let v = d.ghost, ax = v.frame.minX + l.anchorPoint.x * v.frame.width, ay = v.frame.minY + l.anchorPoint.y * v.frame.height
@@ -809,22 +829,16 @@ public final class LauncherView: NSView, NSTextFieldDelegate, NSDraggingSource {
         CATransaction.commit()
     }
 
-    /// 朝程序坞去时：撤掉排位预览，其他图标回原处；原来的格子仍空着
-    private func holdOriginal(_ d: Drag) {
-        guard !d.held else { return }
-        d.held = true
-        d.stop(); d.edgeDir = 0; d.pending = nil; d.target = nil
+    /// 朝程序坞去时：撤掉排位预览，其他图标回原处，原来的格子仍空着。离开后回到正常拖拽排位
+    private func hold(_ d: Drag, _ on: Bool) {
+        guard on != d.held else { return }
+        d.held = on
+        guard on else { return }
+        d.reset()
         highlightMerge(nil)
         d.working = d.base
-        if let fid = d.folder, let f = d.base.folder(fid) {
-            folderGrid.setPages(folderTiles(f), animated: true)
-        } else {
-            grid.setPages(model.tiles(d.base), animated: true)
-        }
+        grid.setPages(model.tiles(d.base), animated: true)
     }
-
-    /// 离开程序坞附近，回到正常拖拽排位
-    private func releaseOriginal(_ d: Drag) { d.held = false }
 
     /// 被拖图标（不含名字）在本视图里的位置
     private func iconRect(_ d: Drag) -> NSRect {
@@ -857,14 +871,13 @@ public final class LauncherView: NSView, NSTextFieldDelegate, NSDraggingSource {
     private func handToDock(_ d: Drag, _ e: NSEvent) {
         guard let path = d.ghost.tile.paths.first else { return }
         let rect = iconRect(d)
-        let inFolder = d.folder != nil
         cancelDrag()
         finishSettling() // 收起替身，系统的拖拽图像接着出现在光标下
         // 系统拖拽期间原位置继续空着，结束后再还回去（draggingSession(_:endedAt:operation:)）
-        if inFolder { folderGrid.hiddenID = d.id } else { grid.hiddenID = d.id }
+        grid.hiddenID = d.id
         let image = NSWorkspace.shared.icon(forFile: path)
         let p = convert(e.locationInWindow, from: nil)
-        dockDrag = DockDrag(tile: d.ghost.tile, icon: d.baseIcon, inFolder: inFolder, image: image,
+        dockDrag = DockDrag(tile: d.ghost.tile, icon: d.baseIcon, image: image,
                             grab: NSPoint(x: (p.x - rect.minX) / rect.width, y: (p.y - rect.minY) / rect.height))
         image.size = rect.size
         let item = NSDraggingItem(pasteboardWriter: URL(fileURLWithPath: path) as NSURL)
@@ -879,7 +892,7 @@ public final class LauncherView: NSView, NSTextFieldDelegate, NSDraggingSource {
     }
 
     private struct DockDrag {
-        let tile: Tile, icon: CGFloat, inFolder: Bool, image: NSImage
+        let tile: Tile, icon: CGFloat, image: NSImage
         let grab: NSPoint // 光标在图标里的相对位置（0～1）
     }
     private var dockDrag: DockDrag?
@@ -888,47 +901,48 @@ public final class LauncherView: NSView, NSTextFieldDelegate, NSDraggingSource {
     public func draggingSession(_ s: NSDraggingSession, movedTo sp: NSPoint) {
         guard let dd = dockDrag, let w = window else { return }
         let p = convert(w.convertPoint(fromScreen: sp), from: nil)
-        let k = 1 + (min(1, dockTileSize / (1.1 * dd.icon)) - 1) * dockProgress(p)
-        let size = dd.icon * 1.1 * k
+        let size = dd.icon * 1.1 * dockScale(dd.icon, dockProgress(p))
         let rect = NSRect(x: p.x - dd.grab.x * size, y: p.y - dd.grab.y * size, width: size, height: size)
         s.enumerateDraggingItems(options: [], for: self, classes: [NSURL.self], searchOptions: [:]) { item, _, _ in
             item.setDraggingFrame(rect, contents: dd.image)
         }
     }
 
-    /// 系统拖拽结束。放进了程序坞：原位置直接显示；没放进去：图标从松手处飞回原位置
+    /// 系统拖拽结束。放进了程序坞：原位置直接显示；没放进去：图标从松手处飞回原位置，原来在文件夹里的飞进文件夹图标
     public func draggingSession(_ s: NSDraggingSession, endedAt sp: NSPoint, operation op: NSDragOperation) {
         guard let dd = dockDrag else { return }
         dockDrag = nil
-        let g = dd.inFolder ? folderGrid : grid
+        let id = dd.tile.id
         // 放到了程序坞的废纸篓：废纸篓只回报「删除」，由拖拽来源自己删。走和右键「移到废纸篓」同一套流程（确认、运行中提示、权限）
         if op.contains(.delete) {
-            grid.hiddenID = nil; folderGrid.hiddenID = nil
-            if let app = model.resolved[dd.tile.id], Trash.canTrash(app), FileManager.default.fileExists(atPath: app.path) {
+            grid.hiddenID = nil
+            if let app = model.resolved[id], Trash.canTrash(app), FileManager.default.fileExists(atPath: app.path) {
                 DispatchQueue.main.async { [weak self] in self?.onTrash?(app) }
-            } else if let v = g.views[dd.tile.id] { popIn(v) }
+            } else if let v = grid.views[id] { popIn(v) }
             return
         }
-        guard op.isEmpty, drag == nil, let w = window, let slot = g.frameOfTile(dd.tile.id, in: self), bounds.intersects(slot) else {
-            grid.hiddenID = nil; folderGrid.hiddenID = nil
-            if !op.isEmpty, let v = g.views[dd.tile.id] { popIn(v) } // 放进了程序坞：原位置的图标弹出来
+        let slot = grid.frameOfTile(id, in: self)
+        guard op.isEmpty, drag == nil, let w = window, let to = slot ?? homeFolderFrame(id), bounds.intersects(to) else {
+            grid.hiddenID = nil
+            if !op.isEmpty, let v = grid.views[id] { popIn(v) } // 放进了程序坞：原位置的图标弹出来
             return
         }
         finishSettling()
-        g.hiddenID = dd.tile.id
+        grid.hiddenID = slot == nil ? nil : id
         let p = convert(w.convertPoint(fromScreen: sp), from: nil)
         let ghost = TileView(dd.tile)
-        let icon = g.views[dd.tile.id]?.iconSize ?? dd.icon
-        ghost.layoutTile(frame: slot, iconSize: icon)
+        let icon = grid.views.values.first?.iconSize ?? dd.icon
+        ghost.layoutTile(frame: to, iconSize: icon)
         addSubview(ghost)
         ghost.layoutSubtreeIfNeeded()
-        // 先摆到松手处（图标中心对准光标），再弹回格子；同时从程序坞图标大小放大回来
-        let from = NSRect(x: p.x - slot.width / 2, y: p.y - ghost.iconFrame.midY, width: slot.width, height: slot.height)
-        ghost.frame = from
-        Spring.move(ghost) { ghost.frame = slot }
-        let k = 1 + (min(1, dockTileSize / (1.1 * dd.icon)) - 1) * dockProgress(p) // 和松手时看到的大小一致
-        Spring.scale(ghost, from: dd.icon * 1.1 * k / icon, to: 1, about: NSPoint(x: slot.midX, y: slot.minY + ghost.iconFrame.midY))
-        settling = (ghost, timer(0.45) { [weak self] in self?.finishSettling() })
+        // 先摆到松手处（图标中心对准光标），再飞回去
+        ghost.setFrameOrigin(NSPoint(x: p.x - to.width / 2, y: p.y - ghost.iconFrame.midY))
+        Spring.move(ghost) { ghost.setFrameOrigin(to.origin) }
+        let from = dd.icon * 1.1 * dockScale(dd.icon, dockProgress(p)) / icon // 和松手时看到的大小一致
+        if slot == nil { ghost.shrinkAway(from: from) } else {
+            Spring.scale(ghost, from: from, to: 1, about: NSPoint(x: to.midX, y: to.minY + ghost.iconFrame.midY))
+        }
+        settling = (ghost, timer(slot == nil ? 0.28 : 0.45) { [weak self] in self?.finishSettling() })
     }
 
     /// 图标在原位置重新出现：从小放大、淡入，略带回弹
@@ -938,11 +952,6 @@ public final class LauncherView: NSView, NSTextFieldDelegate, NSDraggingSource {
         Spring.scale(v, from: 0.6, to: 1, about: NSPoint(x: f.midX, y: f.minY + v.iconFrame.midY), opacity: (0, 1))
         // Spring.scale 的动画停在终点不移除；网格里的图标是常驻的，结束后清掉
         _ = timer(0.6) { [weak l] in l?.removeAnimation(forKey: "scale"); l?.removeAnimation(forKey: "fade") }
-    }
-
-    private func mergeTargetID(_ d: Drag) -> UUID {
-        if case .onto(let t)? = d.target { return t }
-        return d.id
     }
 
     private var settling: (ghost: TileView, timer: Timer)?
@@ -976,7 +985,7 @@ public final class LauncherView: NSView, NSTextFieldDelegate, NSDraggingSource {
             if let f = folder {
                 Spring.move(d.ghost) { d.ghost.setFrameOrigin(NSPoint(x: f.midX - d.ghost.frame.width / 2, y: f.midY - d.ghost.frame.height / 2)) }
             }
-            d.ghost.shrinkAway()
+            d.ghost.shrinkAway(from: from)
             settling = (d.ghost, timer(0.28) { [weak self] in self?.finishSettling() })
         }
     }

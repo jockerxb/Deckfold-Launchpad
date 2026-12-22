@@ -38,7 +38,6 @@ public final class Trackpad {
     // 触摸回调在系统线程
     private let lock = NSLock()
     private var recognizers: [UnsafeMutableRawPointer: PinchRecognizer] = [:]
-    public private(set) var frameCount = 0
 
     private init() {}
 
@@ -131,7 +130,6 @@ public final class Trackpad {
             }
         } else if count > 1 { pts = Array(repeating: (x: 0, y: 0), count: min(count, 3)) }
         lock.lock()
-        frameCount += 1
         let g = recognizers[device, default: PinchRecognizer()].feed(pts)
         lock.unlock()
         if let g { DispatchQueue.main.async { if self.enabled { self.onGesture?(g) } } }

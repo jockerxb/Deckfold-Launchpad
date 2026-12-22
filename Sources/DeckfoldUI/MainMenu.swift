@@ -11,11 +11,7 @@ public enum MainMenu {
     public static func build(hasRemoved: Bool, _ a: Actions) -> NSMenu {
         let m = NSMenu()
         m.autoenablesItems = false
-        func add(_ title: String, on: Bool = false, _ run: @escaping () -> Void) {
-            let i = ActionItem(title, run)
-            i.state = on ? .on : .off
-            m.addItem(i)
-        }
+        func add(_ title: String, _ run: @escaping () -> Void) { m.addItem(ActionItem(title, run)) }
         if hasRemoved {
             add(L("显示已移除的 App"), a.showAll)
             m.addItem(.separator())
